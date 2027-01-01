@@ -1,0 +1,13 @@
+.agent/
+.venv/
+__pycache__/
+*.py[cod]
+*.db*
+data/
+models/
+*.pdf
+*.onnx
+*.safetensors
+.env
+.DS_Store
+.pytest_cache/
