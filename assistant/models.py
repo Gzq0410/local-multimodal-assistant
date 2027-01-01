@@ -12,11 +12,14 @@ from safetensors.numpy import load_file
 from tokenizers import Tokenizer
 
 REPOS = {
+    "zh": "Xenova/chinese-clip-vit-base-patch16",
     "paper": "Xenova/multilingual-e5-small",
     "clip": "Xenova/clip-vit-base-patch32",
     "multi": "sentence-transformers/clip-ViT-B-32-multilingual-v1",
 }
 HASHES = {
+    ("zh", "onnx/model_quantized.onnx"): "a2c2849329eafb24100acec5a9421a39f8cb445296444c5c98855b69e5e7a751",
+    ("zh", "tokenizer.json"): "7dfbf1966ebf99d471c3796e9b457329d2b2182b817e144f1e904b957745c839",
     ("paper", "onnx/model_quantized.onnx"): "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
     ("paper", "tokenizer.json"): "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
     ("clip", "onnx/vision_model_quantized.onnx"): "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299",
@@ -95,6 +98,37 @@ class TextEncoder:
         return np.vstack(result)
 
 
+def pixels(rgb):
+    values = np.asarray(rgb, dtype=np.float32) / 255
+    values -= np.array([.48145466, .4578275, .40821073], np.float32)
+    values /= np.array([.26862954, .26130258, .27577711], np.float32)
+    return values.transpose(2, 0, 1)[None]
+
+
+class ChineseClip:
+    """The joint ONNX graph exposes both encoders as independent outputs."""
+    def __init__(self, home):
+        self.model = session(asset(home, "zh", "onnx/model_quantized.onnx"))
+        self.tok = Tokenizer.from_file(str(asset(home, "zh", "tokenizer.json")))
+        self.tok.enable_truncation(max_length=128)
+        self.opts = ort.RunOptions()
+        self.opts.only_execute_path_to_fetches = True
+
+    def _run(self, output, ids, batch):
+        inputs = dict(input_ids=ids, attention_mask=np.ones_like(ids), pixel_values=batch)
+        return unit(self.model.run([output], inputs, self.opts)[0])
+
+    def query(self, text):
+        ids = np.array([self.tok.encode(text).ids], np.int64)
+        return self._run("text_embeds", ids, np.zeros((1, 3, 224, 224), np.float32))[0]
+
+    def image(self, path):
+        with Image.open(path) as src:
+            rgb = ImageOps.exif_transpose(src).convert("RGB")
+            batch = pixels(rgb.resize((224, 224), Image.Resampling.BICUBIC))
+        return self._run("image_embeds", np.array([[101, 102]], np.int64), batch)
+
+
 class VisionEncoder:
     def __init__(self, home):
         self.model = session(asset(home, "clip", "onnx/vision_model_quantized.onnx"))
@@ -103,8 +137,5 @@ class VisionEncoder:
         with Image.open(path) as src:
             rgb = ImageOps.exif_transpose(src).convert("RGB")
             im = ImageOps.fit(rgb, (224, 224), Image.Resampling.BICUBIC)
-            pixels = np.asarray(im, dtype=np.float32) / 255
-        pixels -= np.array([.48145466, .4578275, .40821073], np.float32)
-        pixels /= np.array([.26862954, .26130258, .27577711], np.float32)
-        batch = pixels.transpose(2, 0, 1)[None]
+            batch = pixels(im)
         return unit(self.model.run(None, {"pixel_values": batch})[0])

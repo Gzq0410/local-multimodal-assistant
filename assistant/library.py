@@ -1,13 +1,14 @@
 """File discovery, page-aware indexing, retrieval and topic-based organization."""
 import re
 import sqlite3
+import warnings
 from functools import cached_property
 from pathlib import Path
 
 import numpy as np
 from pypdf import PdfReader
 
-from .models import TextEncoder, VisionEncoder
+from .models import ChineseClip, TextEncoder, VisionEncoder
 
 SUFFIXES = {"paper": {".pdf"}, "image": {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}}
 ALIASES = {
@@ -68,6 +69,27 @@ def signature(path):
     return f"{st.st_size}:{st.st_mtime_ns}"
 
 
+def query_terms(query):
+    words = re.findall(r"[a-zA-Z][a-zA-Z0-9-]+|[\u4e00-\u9fff]{2,}", query)
+    stop = {"the", "is", "how", "what", "for", "are", "and", "of", "to", "in", "on", "with"}
+    return set(w.lower() for w in words) - stop
+
+
+def passage_score(content, cosine, terms):
+    # Prefer verbatim model names and show the region that contains them.
+    lower = content.lower()
+    matches = [lower.find(word) for word in terms if word in lower]
+    if matches:
+        cosine += .016 * len(matches) / len(terms)
+    citations = re.findall(r"\[\s*(?:\d{1,4}|[A-Za-z]+\+?\d{2}[a-z]?)\s*\]", content)
+    if len(citations) >= 4 or content.count("In:") >= 2:
+        cosine -= .035
+    start = max(0, min(matches, default=0) - 75)
+    end = start + 240
+    snippet = ("…" if start else "") + content[start:end].strip()
+    return cosine, snippet + ("…" if end < len(content) else "")
+
+
 def destination(path, root, label, reserved):
     folder = root / label
     if folder.is_symlink() or folder.resolve().parent != root.resolve():
@@ -104,12 +126,16 @@ class Library:
     def captions(self):
         return TextEncoder(self.home, "multi")
 
+    @cached_property
+    def chinese(self):
+        return ChineseClip(self.home)
+
     def prepare(self, path, kind):
         before = signature(path)
         cached = self.db.execute(
             "SELECT page,content,vector FROM items WHERE path=? AND stamp=? ORDER BY seq",
             (str(path), before)).fetchall()
-        if cached:
+        if cached and (kind == "paper" or len(cached[0][2]) == 1024 * 4):
             return before, [(p, s) for p, s, _ in cached], np.stack(
                 [np.frombuffer(v, np.float32) for _, _, v in cached]), True
         if kind == "paper":
@@ -117,7 +143,9 @@ class Library:
             vectors = self.paper.encode([s for _, s in chunks], "passage: ")
         else:
             chunks = [(0, "")]
-            vectors = self.vision.encode(path)
+            original = (np.frombuffer(cached[0][2], np.float32)[None]
+                        if cached else self.vision.encode(path))
+            vectors = np.concatenate([original, self.chinese.image(path)], axis=1)
         if signature(path) != before:
             raise ValueError("文件在索引时发生变化，请重试")
         return before, chunks, vectors, False
@@ -170,16 +198,38 @@ class Library:
                 counts["failed"] += 1
         return dict(**counts, preview=preview, changes=changes, errors=errors)
 
+    def image_query(self, query):
+        if re.search(r"[\u3400-\u9fff]", query):
+            old = self.db.execute(
+                "SELECT path,stamp FROM items WHERE kind='image' AND length(vector)=2048")
+            for path, stamp in old:
+                try:
+                    if signature(Path(path)) != stamp:
+                        continue
+                except OSError:
+                    continue
+                warnings.warn("存在旧版图像索引，暂用多语言模型。请重新运行 index_images 升级。")
+                break
+            else:
+                raw = self.chinese.query(query)
+                photo = self.chinese.query(query + "的照片")
+                return slice(512, 1024), (raw + photo) / 2
+        return slice(0, 512), self.captions.encode([query])[0]
+
     def search(self, kind, query, limit):
         if not query.strip():
             raise ValueError("查询不能为空")
         if not self.db.execute("SELECT 1 FROM items WHERE kind=? LIMIT 1", (kind,)).fetchone():
             return []
+        terms = query_terms(query)
         if kind == "paper":
+            span = slice(None)
             q = self.paper.encode([query], "query: ")[0]
         else:
-            q = self.captions.encode([query])[0]
+            span, q = self.image_query(query.strip())
         best = {}
+        top_scores = {}
+        opening = {}
         cursor = self.db.execute(
             "SELECT path,stamp,page,content,vector FROM items WHERE kind=? ORDER BY path,seq", (kind,))
         last, valid = None, False
@@ -192,12 +242,15 @@ class Library:
                     valid = False
             if not valid:
                 continue
-            score = float(np.frombuffer(blob, np.float32) @ q)
-            # Downweight dense lists of numbered citations, retaining all pages.
+            score = float(np.frombuffer(blob, np.float32)[span] @ q)
+            snippet = ""
             if kind == "paper":
-                citations = re.findall(r"\[\s*(?:\d{1,4}|[A-Za-z]+\+?\d{2}[a-z]?)\s*\]", content)
-                if len(citations) >= 4 or content.count("In:") >= 2:
-                    score -= .035
+                opening.setdefault(name, score)
+                score, snippet = passage_score(content, score, terms)
+                top_scores[name] = sorted(top_scores.get(name, []) + [score], reverse=True)[:4]
             if name not in best or score > best[name]["score"]:
-                best[name] = dict(path=name, score=score, page=page, snippet=content[:240])
+                best[name] = dict(path=name, score=score, page=page, snippet=snippet)
+        for name, scores in top_scores.items():
+            # Use the opening as a weak document-level signal, never as the snippet by default.
+            best[name]["score"] = .5 * scores[0] + .3 * sum(scores) / len(scores) + .2 * opening[name]
         return sorted(best.values(), key=lambda row: -row["score"])[:limit]

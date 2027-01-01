@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from assistant.library import Library, parse_topics, scan
+from assistant.preview import section, write_page
 
 
 def parser():
@@ -24,6 +25,7 @@ def parser():
             p.add_argument("query")
             p.add_argument("-k", "--top-k", type=int, default=5)
             p.add_argument("--files-only", action="store_true", help="仅返回文件路径")
+            p.add_argument("--html", type=Path, help="生成可点击的本地预览页，指定新的 .html 文件")
         else:
             p.add_argument("path", type=Path)
             if name in {"add_paper", "organize_papers"}:
@@ -45,6 +47,9 @@ def main(argv=None):
             if a.top_k < 1:
                 raise ValueError("top-k 必须大于零")
             rows = lib.search(kind, a.query, a.top_k)
+            if a.html:
+                title = "论文检索" if kind == "paper" else "以文搜图"
+                write_page(a.html, title, [section(kind, a.query, rows)])
             if a.json:
                 print(json.dumps([r["path"] for r in rows] if a.files_only else rows, ensure_ascii=False))
             elif a.files_only:

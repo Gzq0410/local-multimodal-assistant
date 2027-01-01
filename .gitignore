@@ -11,3 +11,6 @@ models/
 .env
 .DS_Store
 .pytest_cache/
+.bench/
+*.html
+coco128.zip
