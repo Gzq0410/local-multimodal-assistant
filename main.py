@@ -1,4 +1,4 @@
-"""Command-line entry point for local PDF and image retrieval."""
+"""论文整理和图文检索的命令行入口。"""
 import argparse
 import json
 import os
@@ -70,6 +70,7 @@ def main(argv=None):
             if raw.is_symlink() or not root.is_file() or root.suffix.lower() != ".pdf":
                 raise ValueError("请输入有效 PDF 文件路径，不支持符号链接")
             paths, root = [root], root.parent
+            # 再次整理已经归档的论文时，避免出现 CV/CV 这样的目录。
             if root.name in a.topics:
                 root = root.parent
         else:

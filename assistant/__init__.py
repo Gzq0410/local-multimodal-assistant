@@ -1,1 +1,1 @@
-"""Local multimodal library."""
+"""本地论文和图片管理。"""

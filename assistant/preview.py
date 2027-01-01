@@ -1,4 +1,4 @@
-"""Write a static local preview with links to the original files."""
+"""把搜索结果写成 HTML，点击后打开本地原图或论文。"""
 from html import escape
 from pathlib import Path
 from string import Template

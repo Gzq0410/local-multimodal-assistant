@@ -1,4 +1,4 @@
-"""Download the optional public demonstration set into a new directory."""
+"""下载实验用的 6 篇论文和 128 张图片，放到新目录下。"""
 import argparse
 import re
 import shutil

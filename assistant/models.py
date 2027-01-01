@@ -1,4 +1,4 @@
-"""Local CPU model backends. All vectors are returned as unit float32 rows."""
+"""下载模型，在本地把文字和图片转成向量。"""
 import hashlib
 import os
 from pathlib import Path
@@ -65,7 +65,7 @@ def unit(rows):
 
 
 class TextEncoder:
-    """Use E5 for PDF chunks, or multilingual DistilBERT + projection for CLIP."""
+    """论文用 E5 编码，搜图时把多语言文本向量投影到 CLIP 的向量空间。"""
     def __init__(self, home, repo="paper"):
         self.tok = Tokenizer.from_file(str(asset(home, repo, "tokenizer.json")))
         self.projection = None
@@ -90,6 +90,7 @@ class TextEncoder:
             if self.projection is None:
                 inputs["token_type_ids"] = np.zeros_like(ids)
             hidden = self.model.run(None, inputs)[0]
+            # 句子长短不同，求平均时要跳过为了对齐长度补上的位置。
             weights = mask.astype(np.float32)[..., None]
             vectors = (hidden * weights).sum(1) / weights.sum(1)
             if self.projection is not None:
@@ -106,12 +107,13 @@ def pixels(rgb):
 
 
 class ChineseClip:
-    """The joint ONNX graph exposes both encoders as independent outputs."""
+    """中文 CLIP 的图像和文本编码器放在同一个 ONNX 文件里。"""
     def __init__(self, home):
         self.model = session(asset(home, "zh", "onnx/model_quantized.onnx"))
         self.tok = Tokenizer.from_file(str(asset(home, "zh", "tokenizer.json")))
         self.tok.enable_truncation(max_length=128)
         self.opts = ort.RunOptions()
+        # 两个输入都要传，但每次只计算需要的那一路，另一路用占位值。
         self.opts.only_execute_path_to_fetches = True
 
     def _run(self, output, ids, batch):

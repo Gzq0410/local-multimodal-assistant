@@ -1,4 +1,4 @@
-"""Offline behavior tests. Substitute deterministic encoders only in this module."""
+"""用固定向量测试索引和归档逻辑，跑测试时不用下载模型。"""
 import tempfile
 import unittest
 from pathlib import Path

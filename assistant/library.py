@@ -1,4 +1,4 @@
-"""File discovery, page-aware indexing, retrieval and topic-based organization."""
+"""读取文件、建立索引、检索和归档。"""
 import re
 import sqlite3
 import warnings
@@ -57,6 +57,7 @@ def pages(path):
                 chunks.append((page_no, text[pos:end]))
                 if end >= len(text):
                     break
+                # 下一段往前留一点，尽量把分界处的句子保留下来。
                 start = text.find(" ", end-120, end-80)
                 pos = start+1 if start >= 0 else end-120
     if not chunks:
@@ -76,12 +77,13 @@ def query_terms(query):
 
 
 def passage_score(content, cosine, terms):
-    # Prefer verbatim model names and show the region that contains them.
+    # 搜 BERT、PPO 这类缩写时，正文里直接出现关键词的段落稍微加分。
     lower = content.lower()
     matches = [lower.find(word) for word in terms if word in lower]
     if matches:
         cosine += .016 * len(matches) / len(terms)
     citations = re.findall(r"\[\s*(?:\d{1,4}|[A-Za-z]+\+?\d{2}[a-z]?)\s*\]", content)
+    # 参考文献里经常同时出现好几个模型名，容易排到正文前面。
     if len(citations) >= 4 or content.count("In:") >= 2:
         cosine -= .035
     start = max(0, min(matches, default=0) - 75)
@@ -143,6 +145,7 @@ class Library:
             vectors = self.paper.encode([s for _, s in chunks], "passage: ")
         else:
             chunks = [(0, "")]
+            # 旧索引里已经有 CLIP 向量，只需要补算中文模型的那一半。
             original = (np.frombuffer(cached[0][2], np.float32)[None]
                         if cached else self.vision.encode(path))
             vectors = np.concatenate([original, self.chinese.image(path)], axis=1)
@@ -169,7 +172,7 @@ class Library:
                 stamp, chunks, vectors, cached = self.prepare(path, kind)
                 target = path
                 if topics:
-                    # Title and abstract usually occur in the first two chunks.
+                    # 论文开头通常有标题和摘要，用前两段判断主题。
                     scores = queries @ vectors[:2].mean(axis=0)
                     label = topics[int(scores.argmax())]
                     target = destination(path, root, label, reserved)
@@ -178,7 +181,7 @@ class Library:
                         target.parent.mkdir(exist_ok=True)
                         if signature(path) != stamp:
                             raise ValueError("移动前文件发生变化")
-                        # Exclusive creation prevents overwriting a concurrent arrival.
+                        # 先用独占模式占住文件名，避免两次整理选中同一个目标。
                         with target.open("xb"):
                             pass
                         try:
@@ -200,6 +203,7 @@ class Library:
 
     def image_query(self, query):
         if re.search(r"[\u3400-\u9fff]", query):
+            # 两个模型的分数不宜混排。还有旧记录时，整次查询都用原模型。
             old = self.db.execute(
                 "SELECT path,stamp FROM items WHERE kind='image' AND length(vector)=2048")
             for path, stamp in old:
@@ -251,6 +255,6 @@ class Library:
             if name not in best or score > best[name]["score"]:
                 best[name] = dict(path=name, score=score, page=page, snippet=snippet)
         for name, scores in top_scores.items():
-            # Use the opening as a weak document-level signal, never as the snippet by default.
+            # 开头一段只参与论文排名，展示的页码和片段仍取自得分最高的段落。
             best[name]["score"] = .5 * scores[0] + .3 * sum(scores) / len(scores) + .2 * opening[name]
         return sorted(best.values(), key=lambda row: -row["score"])[:limit]

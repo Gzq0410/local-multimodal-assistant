@@ -1,4 +1,4 @@
-"""Evaluate sample papers or COCO128. Labels are read only after image ranking."""
+"""不传参数时评测论文检索，传入 COCO128 压缩包时评测中文搜图。"""
 import argparse
 import json
 import os
@@ -51,6 +51,7 @@ def evaluate(lib, archive):
             if len(hits) != 128 or set(hits) != files:
                 raise ValueError("请在独立的 --home 下只索引完整 COCO128 图片目录")
             ranking[name] = hits
+        # 先把所有类别都搜完，再用标注检查第一张正确图片排在第几位。
         truth = {s: set() for s in files}
         for entry in z.namelist():
             if entry.startswith("coco128/labels/") and entry.endswith(".txt") and Path(entry).stem in files:
